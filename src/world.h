@@ -17,14 +17,17 @@ typedef struct {
     bool can_dash;
     float dash_t, coyote, buffer, lock;
     int face;
+    int events;              /* EV_* since the last look */
 } Body;
+
+enum { EV_JUMP = 1, EV_AIRJUMP = 2, EV_LAND = 4, EV_DASH = 8, EV_BOUNCE = 16 };
 
 typedef struct {
     int move;                /* -1, 0, 1 */
     bool jump, jump_pressed, dash_pressed, down;
 } Cmd;
 
-typedef struct { int x, y; bool taken; } Crystal;
+typedef struct { int x, y; bool taken, star; } Crystal;
 
 typedef struct {
     int w, h;

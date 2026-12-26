@@ -11,6 +11,9 @@
 extern SDL_Renderer *ren;
 bool gfx_init(void);
 void gfx_quit(void);
+void gfx_glyph(int x, int y, int w, int h, char ch, SDL_Color c);
+/* soft additive light */
+void gfx_glow(int cx, int cy, int radius, SDL_Color c, float strength);
 void gfx_char(int px, int py, char ch, SDL_Color c, int scale);
 void gfx_text(int px, int py, const char *s, SDL_Color c, int scale);
 void gfx_center(int py, const char *s, SDL_Color c, int scale);

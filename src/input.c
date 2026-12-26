@@ -30,6 +30,14 @@ int input_pad_count(void)
     return n;
 }
 
+void input_rumble(int player, float strength, int ms)
+{
+    int seen = 0;
+    Uint16 v = (Uint16)(strength * 0xffff);
+    for (int i = 0; i < MAX_PLAYERS; i++)
+        if (pad[i] && seen++ == player) SDL_GameControllerRumble(pad[i], v, v, (Uint32)ms);
+}
+
 void input_close(void)
 {
     for (int i = 0; i < MAX_PLAYERS; i++)

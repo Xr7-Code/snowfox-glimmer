@@ -57,16 +57,17 @@ bool body_step(const World *w, Body *b, const Cmd *c, float dt)
     if (c->dash_pressed && b->can_dash && b->dash_t <= 0) {
         b->dash_t = 0.16f;
         b->can_dash = false;
+        b->events |= EV_DASH;
     }
 
     if (b->buffer > 0) {
         if (b->coyote > 0) {
-            b->vy = -JUMP; b->coyote = 0; b->buffer = 0;
+            b->vy = -JUMP; b->coyote = 0; b->buffer = 0; b->events |= EV_JUMP;
         } else if (b->wall) {
             b->vy = -16.0f; b->vx = -b->wall * 10.0f; b->face = -b->wall;
-            b->lock = 0.18f; b->buffer = 0; b->can_dash = true;
+            b->lock = 0.18f; b->buffer = 0; b->can_dash = true; b->events |= EV_JUMP;
         } else if (b->air_jumps > 0 && c->jump_pressed) {
-            b->vy = -AIR_JUMP; b->air_jumps--; b->buffer = 0;
+            b->vy = -AIR_JUMP; b->air_jumps--; b->buffer = 0; b->events |= EV_AIRJUMP;
         }
     }
 
@@ -77,7 +78,7 @@ bool body_step(const World *w, Body *b, const Cmd *c, float dt)
     } else {
         if (b->lock <= 0) b->vx = c->move * RUN;
         float g = GRAVITY;
-        if (b->vy < 0 && !c->jump) g *= 2.5f;       /* short hop */
+        if (b->vy < 0 && b->vy > -JUMP && !c->jump) g *= 2.5f;   /* short hop */
         b->vy += g * dt;
         float max_fall = (b->wall && c->move == b->wall) ? 4.0f : 22.0f;
         if (b->vy > max_fall) b->vy = max_fall;
@@ -89,6 +90,8 @@ bool body_step(const World *w, Body *b, const Cmd *c, float dt)
     else b->vx = 0;
 
     /* vertical */
+    bool was_ground = b->ground;
+    float fall = b->vy;
     float ny = b->y + b->vy * dt;
     b->ground = false;
     if (solid_box(w, b->x, ny)) {
@@ -103,6 +106,17 @@ bool body_step(const World *w, Body *b, const Cmd *c, float dt)
         b->vy = 0;
     } else {
         b->y = ny;
+    }
+
+    if (b->ground && !was_ground && fall > 8) b->events |= EV_LAND;
+
+    /* spring mushrooms */
+    if (b->vy >= 0 && world_tile(w, (int)floorf(b->x), (int)floorf(b->y + HH * 0.6f)) == 'Y') {
+        b->vy = -23.0f;
+        b->ground = false;
+        b->air_jumps = 1;
+        b->can_dash = true;
+        b->events |= EV_BOUNCE;
     }
 
     b->wall = 0;
@@ -247,56 +261,99 @@ static void build(World *w, int rx, int ry)
                         room[y][mirror ? ROOM_W - 1 - x : x];
         }
     w->sx = 1 + start_room * ROOM_W + ROOM_W / 2;
-    w->sy = ROOM_H - 2;
+    w->sy = ROOM_H - 1;           /* stands on the start floor */
+}
+
+static bool floor_at(const World *w, int x, int y)
+{
+    return world_tile(w, x, y) == '.' && world_tile(w, x, y + 1) == '#';
 }
 
 void world_generate(World *w, int depth, unsigned seed)
 {
     static char good[NODES];
     static int cells[NODES];
-    int rx = 3 + (depth > 2) + (depth > 6);
-    int ry = 2 + (depth > 1) + (depth > 4);
-    int want = 12 + depth * 2;
-    if (want > 40) want = 40;
+    int rx = 4 + (depth > 2) + (depth > 5);
+    int ry = 3 + (depth > 3);
+    int want = 16 + depth * 2;
+    if (want > 44) want = 44;
     rng_state = seed ? seed : 1;
 
-    int n = 0;
-    for (int attempt = 0; attempt < 8; attempt++) {
+    int n = 0, rooms_hit = 0;
+    for (int attempt = 0; attempt < 6; attempt++) {
         build(w, rx, ry);
+        /* spring mushrooms help the fox upwards */
+        for (int k = 0, put = 0; k < 600 && put < rx * ry / 2 + 1; k++) {
+            int x = 1 + rnd(w->w - 2), y = 1 + rnd(w->h - 2);
+            if (floor_at(w, x, y) && abs(x - w->sx) + abs(y - w->sy) > 10) {
+                w->t[y][x] = 'Y';
+                put++;
+            }
+        }
         /* deeper floors: more spikes on open floor */
-        int spikes = (depth * 3 < 40 ? depth * 3 : 40) * (8 - attempt) / 8;
+        int spikes = (depth * 3 < 40 ? depth * 3 : 40) * (5 - attempt) / 5;
         for (int k = 0; k < spikes; k++) {
             int x = 1 + rnd(w->w - 2), y = 1 + rnd(w->h - 2);
-            if (w->t[y][x] == '.' && world_tile(w, x, y + 1) == '#' &&
-                abs(x - w->sx) + abs(y - w->sy) > 8)
+            if (floor_at(w, x, y) && abs(x - w->sx) + abs(y - w->sy) > 8)
                 w->t[y][x] = '^';
         }
         reachable(w, good);
         n = 0;
         for (int i = 0; i < NODES; i++)
-            if (good[i] && abs(i % MAX_W - w->sx) + abs(i / MAX_W - w->sy) > 5)
-                cells[n++] = i;
-        if (n > want * 6) break;
+            if (good[i]) cells[n++] = i;
+        rooms_hit = 0;
+        for (int r = 0; r < rx * ry; r++)
+            for (int i = 0; i < n; i++)
+                if ((cells[i] % MAX_W - 1) / ROOM_W == r % rx &&
+                    (cells[i] / MAX_W - 1) / ROOM_H == r / rx) { rooms_hit++; break; }
+        if (rooms_hit * 4 >= rx * ry * 3) break;     /* most of the map is open */
     }
 
-    /* the gate goes far away from the spawn, on solid footing */
+    /* the gate: as far from the spawn as the fox can get */
     int best = -1, bx = w->sx, by = w->sy;
     for (int i = 0; i < n; i++) {
         int x = cells[i] % MAX_W, y = cells[i] / MAX_W;
-        int d = abs(x - w->sx) + 2 * abs(y - w->sy) + rnd(8);
-        if (standable(w, x, y) && d > best) { best = d; bx = x; by = y; }
+        int d = abs(x - w->sx) + 2 * abs(y - w->sy) + rnd(10);
+        if (standable(w, x, y) && world_tile(w, x, y) == '.' && d > best) { best = d; bx = x; by = y; }
     }
     w->gx = bx;
     w->gy = by;
 
-    /* crystals: spread out */
-    for (int tries = 0; tries < 4000 && w->n_crystals < want && n; tries++) {
-        int cell = cells[rnd(n)], x = cell % MAX_W, y = cell / MAX_W;
-        int min_d = tries < 2000 ? 6 : 2;
-        bool ok = abs(x - w->gx) + abs(y - w->gy) >= 3;
-        for (int i = 0; ok && i < w->n_crystals; i++)
-            if (abs(x - w->c[i].x) + abs(y - w->c[i].y) < min_d) ok = false;
-        if (ok) w->c[w->n_crystals++] = (Crystal){ x, y, false };
+    /* crystals: visit the rooms in turn, so they cover the whole level */
+    int rooms = rx * ry, offset = rnd(rooms);
+    static int pool[NODES];
+    for (int turn = 0; turn < rooms * 16 && w->n_crystals < want; turn++) {
+        int r = (turn + offset) % rooms, m = 0;
+        for (int i = 0; i < n; i++) {
+            int x = cells[i] % MAX_W, y = cells[i] / MAX_W;
+            if ((x - 1) / ROOM_W != r % rx || (y - 1) / ROOM_H != r / rx) continue;
+            if (abs(x - w->sx) + abs(y - w->sy) < 11 || abs(x - w->gx) + abs(y - w->gy) < 5) continue;
+            bool ok = true;
+            for (int k = 0; ok && k < w->n_crystals; k++)
+                if (abs(x - w->c[k].x) + abs(y - w->c[k].y) < (turn < rooms * 6 ? 5 : 2)) ok = false;
+            if (ok) pool[m++] = cells[i];
+        }
+        if (!m) continue;
+        int cell = pool[rnd(m)];
+        w->c[w->n_crystals++] = (Crystal){ cell % MAX_W, cell / MAX_W, false, false };
     }
-    w->need = (w->n_crystals * 2 + 2) / 3;
+    w->need = (w->n_crystals * 3 + 4) / 5;
+    /* one golden star crystal, the one furthest out */
+    int star = 0;
+    for (int k = 1; k < w->n_crystals; k++)
+        if (abs(w->c[k].x - w->sx) + 2 * abs(w->c[k].y - w->sy) >
+            abs(w->c[star].x - w->sx) + 2 * abs(w->c[star].y - w->sy)) star = k;
+    if (w->n_crystals) w->c[star].star = true;
+
+    /* shallow water pools on long stretches of floor (no effect on movement) */
+    for (int y = 1; y < w->h - 1; y++)
+        for (int x = 1, run = 0; x < w->w - 1; x++) {
+            run = floor_at(w, x, y) ? run + 1 : 0;
+            if (run < 5 || rnd(3)) continue;
+            bool busy = abs(y - w->sy) < 3 && abs(x - w->sx) < 8;
+            for (int i = x - run + 1; i <= x; i++)
+                if (i == w->gx && y == w->gy) busy = true;
+            for (int i = x - run + 1; !busy && i <= x; i++) w->t[y][i] = '~';
+            run = 0;
+        }
 }

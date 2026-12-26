@@ -4,44 +4,29 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
+#include "audio.h"
+#include "draw.h"
+#include "game.h"
 #include "gfx.h"
 #include "input.h"
 #include "logo.h"
-#include "world.h"
 
-#define TILE 20
-#define FADE 0.7f
+#define FADE 0.9f
+#define LOGO_TIME 7.5f
+#define CREDITS_TIME 6.0f
 
-typedef enum { ST_LOGO, ST_CREDITS, ST_MENU, ST_PLAY, ST_PAUSE } State;
-
-typedef struct {
-    Body body;
-    int gems;
-    float light, flash, camx, camy;
-    bool jumped;            /* input latched until the next physics step */
-    bool dashed;
-} Player;
+typedef enum { ST_LOGO, ST_CREDITS, ST_MENU, ST_PLAY, ST_PAUSE, ST_SUMMARY } State;
 
 static State state = ST_LOGO, next_state;
-static float state_t, trans = -1.0f, clock_s, banner_t;
-static World world;
-static Player pl[MAX_PLAYERS];
-static int n_players = 2, depth = 1, best_depth = 1, total_gems, floor_gems;
-static int menu_sel;
-static bool running = true, fullscreen, pending_start;
+static float state_t, trans = -1.0f;
+static int best_depth = 1, total_gems, menu_sel;
+static int fullscreen = 1, music_vol = 7, sound_vol = 8;
+static bool running = true;
 static int pending_depth;
-static float ambient;
 
 static const SDL_Color WHITE = { 229, 233, 240, 255 }, DIM = { 120, 128, 145, 255 },
                        ACCENT = { 155, 89, 182, 255 }, ICE = { 136, 192, 208, 255 },
-                       ORANGE = { 232, 140, 60, 255 };
-static const SDL_Color FOX[MAX_PLAYERS] = {
-    { 232, 140, 60, 255 }, { 110, 190, 255, 255 }, { 140, 220, 130, 255 }, { 225, 120, 200, 255 } };
-static const SDL_Color ROCK[] = {
-    { 130, 150, 190, 255 }, { 150, 120, 190, 255 }, { 100, 170, 160, 255 },
-    { 190, 125, 120, 255 }, { 170, 165, 120, 255 } };
-
+                       ORANGE = { 232, 140, 60, 255 }, GOLD = { 255, 215, 90, 255 };
 /* ── save file ─────────────────────────────────────────────── */
 static const char *save_path(void)
 {
@@ -63,12 +48,15 @@ static void save_load(void)
 {
     FILE *f = fopen(save_path(), "r");
     if (!f) return;
-    int d, g, p;
-    if (fscanf(f, "%d %d %d", &d, &g, &p) == 3 && d >= 1 && d < 10000 && g >= 0 &&
-        p >= 1 && p <= MAX_PLAYERS) {
+    int d, g, p, full = 1, music = 7, sound = 8;
+    if (fscanf(f, "%d %d %d %d %d %d", &d, &g, &p, &full, &music, &sound) >= 3 &&
+        d >= 1 && d < 10000 && g >= 0 && p >= 1 && p <= MAX_PLAYERS) {
         best_depth = d;
         total_gems = g;
         n_players = p;
+        fullscreen = full != 0;
+        music_vol = SDL_clamp(music, 0, 10);
+        sound_vol = SDL_clamp(sound, 0, 10);
     }
     fclose(f);
 }
@@ -77,266 +65,36 @@ static void save_store(void)
 {
     FILE *f = fopen(save_path(), "w");
     if (!f) return;
-    fprintf(f, "%d %d %d\n", best_depth, total_gems, n_players);
+    fprintf(f, "%d %d %d %d %d %d\n", best_depth, total_gems, n_players, fullscreen, music_vol, sound_vol);
     fclose(f);
 }
 
-/* ── game flow ─────────────────────────────────────────────── */
-static void spawn_player(int i)          /* side by side on the start floor */
+static void apply_fullscreen(void)
 {
-    body_spawn(&pl[i].body, world.sx + 0.5f + (i - (n_players - 1) / 2.0f) * 1.4f, world.sy + 0.5f);
+    SDL_SetWindowFullscreen(SDL_RenderGetWindow(ren), fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
 }
 
-static void go(State s)          /* change state with a snow transition */
+static void go(State st)         /* change state with a snow transition */
 {
     if (trans >= 0) return;
-    next_state = s;
+    next_state = st;
     trans = 0;
-}
-
-static void load_floor(int d)
-{
-    depth = d;
-    if (depth > best_depth) best_depth = depth;
-    world_generate(&world, depth, (unsigned)time(NULL) * 2654435761u + (unsigned)d);
-    floor_gems = 0;
-    ambient = 0;
-    for (int i = 0; i < MAX_PLAYERS; i++) {
-        Player *p = &pl[i];
-        memset(p, 0, sizeof *p);
-        spawn_player(i);
-        p->light = 3.5f;
-        p->camx = p->body.x;
-        p->camy = p->body.y;
-    }
-    banner_t = 3.0f;
-    save_store();
 }
 
 static void start_game(int d)
 {
     if (trans >= 0) return;
-    pending_start = true;
     pending_depth = d;
+    audio_sfx(SFX_DESCEND, 0);
     go(ST_PLAY);
 }
 
-static void update_play(float dt)
-{
-    static float acc;
-    Cmd cmd[MAX_PLAYERS];
-    for (int i = 0; i < n_players; i++) {
-        bool recall;
-        input_player(i, n_players, &cmd[i], &recall);
-        pl[i].jumped |= cmd[i].jump_pressed;
-        pl[i].dashed |= cmd[i].dash_pressed;
-        if (recall) spawn_player(i);
-    }
-    if (trans >= 0) return;
-
-    for (acc += dt; acc >= PHYS_DT; acc -= PHYS_DT) {
-        for (int i = 0; i < n_players; i++) {
-            Player *p = &pl[i];
-            Cmd c = cmd[i];
-            c.jump_pressed = p->jumped;
-            c.dash_pressed = p->dashed;
-            p->jumped = p->dashed = false;
-            if (!body_step(&world, &p->body, &c, PHYS_DT)) {
-                spawn_player(i);
-                p->flash = 0.4f;
-            }
-            for (int k = 0; k < world.n_crystals; k++) {
-                Crystal *g = &world.c[k];
-                if (!g->taken && fabsf(p->body.x - g->x - 0.5f) < 0.8f &&
-                    fabsf(p->body.y - g->y - 0.5f) < 0.8f) {
-                    g->taken = true;
-                    p->gems++;
-                    p->flash = 0.6f;
-                    floor_gems++;
-                    total_gems++;
-                }
-            }
-            if (floor_gems >= world.need && fabsf(p->body.x - world.gx - 0.5f) < 0.9f &&
-                fabsf(p->body.y - world.gy - 0.5f) < 1.0f && trans < 0) {
-                pending_start = true;
-                pending_depth = depth + 1;
-                go(ST_PLAY);
-            }
-        }
-    }
-
-    float target = world.n_crystals ? 0.55f * floor_gems / world.n_crystals : 0;
-    ambient += (target - ambient) * fminf(1, dt * 1.5f);
-    for (int i = 0; i < n_players; i++) {
-        Player *p = &pl[i];
-        float radius = 3.5f + p->gems * 1.0f;          /* the core of the game */
-        p->light += (radius - p->light) * fminf(1, dt * 3);
-        p->flash = fmaxf(0, p->flash - dt);
-        p->camx += (p->body.x - p->camx) * fminf(1, dt * 8);
-        p->camy += (p->body.y - p->camy) * fminf(1, dt * 8);
-    }
-    banner_t -= dt;
-}
-
-/* ── drawing the world ─────────────────────────────────────── */
-static float light_at(float x, float y)
-{
-    float best = ambient;
-    for (int i = 0; i < n_players; i++) {
-        float dx = x - pl[i].body.x, dy = y - pl[i].body.y;
-        float r = pl[i].light + pl[i].flash * 3 + 0.12f * sinf(clock_s * 7 + i);
-        float d = sqrtf(dx * dx + dy * dy);
-        if (d < r) {
-            float l = fminf(1, (r - d) / (r * 0.45f));
-            if (l > best) best = l;
-        }
-    }
-    for (int k = 0; k < world.n_crystals; k++) {       /* crystals glow a bit */
-        if (world.c[k].taken) continue;
-        float dx = x - world.c[k].x - 0.5f, dy = y - world.c[k].y - 0.5f;
-        float d2 = dx * dx + dy * dy;
-        if (d2 < 4) {
-            float l = 0.45f * (1 - d2 / 4);
-            if (l > best) best = l;
-        }
-    }
-    return best;
-}
-
-static void draw_view(int idx, SDL_Rect v)
-{
-    Player *p = &pl[idx];
-    SDL_RenderSetViewport(ren, &v);
-    float vw = (float)v.w / TILE, vh = (float)v.h / TILE;
-    float ox = p->camx - vw / 2, oy = p->camy - vh / 2;
-    if (vw >= world.w) ox = (world.w - vw) / 2;
-    else ox = fmaxf(0, fminf(ox, world.w - vw));
-    if (vh >= world.h) oy = (world.h - vh) / 2;
-    else oy = fmaxf(0, fminf(oy, world.h - vh));
-    SDL_Color rock = ROCK[(depth - 1) % 5];
-
-    for (int y = (int)floorf(oy); y <= (int)(oy + vh); y++)
-        for (int x = (int)floorf(ox); x <= (int)(ox + vw); x++) {
-            if (x < 0 || y < 0 || x >= world.w || y >= world.h) continue;
-            float l = light_at(x + 0.5f, y + 0.5f);
-            if (l < 0.02f) continue;
-            int px = (int)((x - ox) * TILE), py = (int)((y - oy) * TILE);
-            char t = world.t[y][x];
-            /* warm light shows the circle, also in empty air */
-            float near = l - ambient;
-            if (t != '#' && near > 0.02f)
-                gfx_rect(px, py, TILE, TILE, (SDL_Color){ 255, 190, 120, (Uint8)(near * 16) });
-            unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u;
-            if (t == '#') {
-                gfx_rect(px, py, TILE, TILE, gfx_shade(rock, l * 0.22f));
-                bool top = world_tile(&world, x, y - 1) != '#';
-                const char *s = top ? "==" : (h % 3 == 0 ? "##" : h % 3 == 1 ? "%#" : "#%");
-                gfx_text(px, py, s, gfx_shade(top ? WHITE : rock, l * (top ? 0.85f : 0.7f)), 1);
-            } else if (t == '-') {
-                gfx_text(px, py - 6, "--", gfx_shade(ICE, l), 1);
-            } else if (t == '^') {
-                gfx_text(px, py, "/\\", gfx_shade((SDL_Color){ 220, 90, 90, 255 }, l), 1);
-            } else {
-                if (h % 7 == 0)
-                    gfx_char(px + (int)(h % 11), py, '.', gfx_shade(DIM, l * 0.8f), 1);
-            }
-        }
-
-    for (int k = 0; k < world.n_crystals; k++) {
-        Crystal *g = &world.c[k];
-        if (g->taken) continue;
-        int px = (int)((g->x - ox) * TILE), py = (int)((g->y - oy) * TILE + sinf(clock_s * 3 + k) * 3);
-        float tw = 0.75f + 0.25f * sinf(clock_s * 5 + k * 2);
-        gfx_text(px, py, "<>", gfx_shade(ICE, tw), 1);
-    }
-
-    {   /* the gate */
-        bool open = floor_gems >= world.need;
-        SDL_Color c = open ? (SDL_Color){ 255, 215, 120, 255 } : ACCENT;
-        float l = open ? 1 : light_at(world.gx + 0.5f, world.gy + 0.5f);
-        int px = (int)((world.gx - ox) * TILE) - 10, py = (int)((world.gy - oy) * TILE) - 20;
-        gfx_text(px, py, " __ ", gfx_shade(c, l), 1);
-        gfx_text(px, py + 18, open ? "|**|" : "|##|", gfx_shade(c, l), 1);
-    }
-
-    for (int i = 0; i < n_players; i++) {
-        Body *b = &pl[i].body;
-        if (i != idx && light_at(b->x, b->y) < 0.02f) continue;
-        int px = (int)((b->x - ox) * TILE), py = (int)((b->y - oy) * TILE) - 10;
-        if (b->dash_t > 0) gfx_text(px - 15 - b->face * 24, py, "===", gfx_shade(FOX[i], 0.45f), 1);
-        gfx_text(px - 15, py, b->face > 0 ? "~o>" : "<o~", FOX[i], 1);
-        gfx_text(px - 15 + (b->face > 0 ? 10 : 0), py - 11, "^^", FOX[i], 1);
-    }
-
-    char hud[96];
-    snprintf(hud, sizeof hud, " P%d  <> %d ", idx + 1, p->gems);
-    gfx_rect(8, 8, (int)strlen(hud) * CW, CH, (SDL_Color){ 0, 0, 0, 170 });
-    gfx_text(8, 8, hud, FOX[idx], 1);
-    SDL_RenderSetViewport(ren, NULL);
-}
-
-static void draw_play(void)
-{
-    int w = SCREEN_W, h = SCREEN_H;
-    if (n_players == 1) draw_view(0, (SDL_Rect){ 0, 0, w, h });
-    else if (n_players == 2) {
-        draw_view(0, (SDL_Rect){ 0, 0, w / 2, h });
-        draw_view(1, (SDL_Rect){ w / 2, 0, w / 2, h });
-        gfx_rect(w / 2 - 1, 0, 2, h, ACCENT);
-    } else {
-        for (int i = 0; i < n_players; i++)
-            draw_view(i, (SDL_Rect){ (i % 2) * w / 2, (i / 2) * h / 2, w / 2, h / 2 });
-        gfx_rect(w / 2 - 1, 0, 2, h, ACCENT);
-        gfx_rect(0, h / 2 - 1, w, 2, ACCENT);
-        if (n_players == 3) {
-            gfx_text(w / 2 + 250, h / 2 + 140, "G L I M M E R", DIM, 1);
-            gfx_text(w / 2 + 250, h / 2 + 180, "stay together", DIM, 1);
-        }
-    }
-
-    char bar[128];
-    bool open = floor_gems >= world.need;
-    snprintf(bar, sizeof bar, open ? " DEPTH %d  -  the gate is open " : " DEPTH %d  -  crystals %d/%d ",
-             depth, floor_gems, world.need);
-    int bw = (int)strlen(bar) * CW;
-    gfx_rect((w - bw) / 2, h - CH - 6, bw, CH, (SDL_Color){ 0, 0, 0, 190 });
-    gfx_center(h - CH - 6, bar, open ? ORANGE : WHITE, 1);
-
-    if (banner_t > 0) {
-        SDL_Color c = WHITE;
-        c.a = (Uint8)(255 * fminf(1, fminf(banner_t, (3 - banner_t) * 2)));
-        snprintf(bar, sizeof bar, "DEPTH %d", depth);
-        gfx_center(200, bar, c, 4);
-        c.r = DIM.r; c.g = DIM.g; c.b = DIM.b;
-        gfx_center(290, "collect the crystals to open the gate", c, 1);
-    }
-}
-
-/* ── intro, menu, pause ────────────────────────────────────── */
+/* ── intro ─────────────────────────────────────────────────── */
 static float ramp(float t, float in, float hold_end, float out)
 {
     float a = fminf(t / in, 1);
     if (t > hold_end) a = 1 - (t - hold_end) / out;
     return fmaxf(0, fminf(a, 1));
-}
-
-static void draw_logo(void)
-{
-    int rows = (int)(sizeof LOGO / sizeof *LOGO);
-    float a = ramp(state_t, 1.2f, 3.0f, 0.8f);
-    for (int r = 0; r < rows; r++) {
-        float reveal = fmaxf(0, fminf(1, state_t * 2.2f - r * 0.1f));
-        gfx_text((SCREEN_W - 80 * CW) / 2, 140 + r * CH, LOGO[r], gfx_shade(ORANGE, a * reveal), 1);
-    }
-    gfx_center(140 + rows * CH + 40, "S N O W F O X   O S", gfx_shade(WHITE, a), 2);
-}
-
-static void draw_credits(void)
-{
-    float a = ramp(state_t, 0.9f, 2.6f, 0.7f);
-    gfx_center(270, "a game by", gfx_shade(DIM, a), 1);
-    gfx_center(315, "Alexander Valentin Ludwig", gfx_shade(WHITE, a), 2);
-    gfx_center(375, "Xr7-Code", gfx_shade(ACCENT, a), 2);
 }
 
 static void draw_snow(void)
@@ -349,7 +107,43 @@ static void draw_snow(void)
     }
 }
 
-#define MENU_ITEMS 5
+static void draw_logo(void)
+{
+    int rows = (int)(sizeof LOGO / sizeof *LOGO);
+    float a = ramp(state_t, 1.5f, LOGO_TIME - 1.5f, 1.5f);
+    draw_snow();
+    gfx_glow(SCREEN_W / 2, 310, 420, ORANGE, 0.14f * a);
+    for (int r = 0; r < rows; r++) {
+        float reveal = fmaxf(0, fminf(1, state_t * 0.9f - r * 0.1f));
+        gfx_text((SCREEN_W - 80 * CW) / 2, 140 + r * CH, LOGO[r], gfx_shade(ORANGE, a * reveal), 1);
+    }
+    float late = fmaxf(0, fminf(1, state_t - 2.2f));
+    gfx_center(140 + rows * CH + 40, "S N O W F O X   O S", gfx_shade(WHITE, a * late), 2);
+    gfx_center(680, "press any button to skip", gfx_shade(DIM, a * 0.5f), 1);
+}
+
+static void draw_credits(void)
+{
+    float a = ramp(state_t, 1.4f, CREDITS_TIME - 1.3f, 1.3f);
+    draw_snow();
+    gfx_glow(SCREEN_W / 2, 350, 380, ACCENT, 0.18f * a);
+    gfx_center(270, "a game by", gfx_shade(DIM, a), 1);
+    gfx_center(315, "Alexander Valentin Ludwig", gfx_shade(WHITE, a * fmaxf(0, fminf(1, state_t - 0.6f))), 2);
+    gfx_center(375, "Xr7-Code", gfx_shade(ACCENT, a * fmaxf(0, fminf(1, state_t - 1.4f))), 2);
+}
+
+/* ── menu, pause, summary ──────────────────────────────────── */
+static void draw_items(const char (*items)[48], int n, int y, int gap)
+{
+    for (int i = 0; i < n; i++) {
+        char line[64];
+        snprintf(line, sizeof line, i == menu_sel ? ">  %s  <" : "%s", items[i]);
+        if (i == menu_sel) gfx_glow(SCREEN_W / 2, y + i * gap + 16, 150, ICE, 0.16f);
+        gfx_center(y + i * gap, line, i == menu_sel ? WHITE : DIM, i == menu_sel ? 2 : 1);
+    }
+}
+
+#define MENU_ITEMS 7
 static void draw_menu(void)
 {
     draw_snow();
@@ -368,6 +162,7 @@ static void draw_menu(void)
     float flick = 0.85f + 0.1f * sinf(clock_s * 11) + 0.05f * sinf(clock_s * 23);
     for (int side = 0; side < 2; side++) {
         int x = side ? 1010 : 230;
+        gfx_glow(x + 25, 270, 150, (SDL_Color){ 255, 180, 90, 255 }, 0.3f * flick);
         gfx_text(x, 240, " _|_ ", DIM, 1);
         gfx_text(x, 260, "[ * ]", gfx_shade((SDL_Color){ 255, 200, 110, 255 }, flick), 1);
         for (int y = 280; y < 400; y += CH) gfx_text(x + 2 * CW, y, "|", DIM, 1);
@@ -382,38 +177,105 @@ static void draw_menu(void)
     snprintf(items[0], sizeof items[0], "New Game");
     snprintf(items[1], sizeof items[1], "Continue  (depth %d)", best_depth);
     snprintf(items[2], sizeof items[2], "Players  < %d >", n_players);
-    snprintf(items[3], sizeof items[3], "Fullscreen  %s", fullscreen ? "on" : "off");
-    snprintf(items[4], sizeof items[4], "Quit");
-    for (int i = 0; i < MENU_ITEMS; i++) {
-        char line[64];
-        snprintf(line, sizeof line, i == menu_sel ? ">  %s  <" : "%s", items[i]);
-        gfx_center(400 + i * 40, line, i == menu_sel ? WHITE : DIM, i == menu_sel ? 2 : 1);
-    }
+    snprintf(items[3], sizeof items[3], "Music  < %d >", music_vol);
+    snprintf(items[4], sizeof items[4], "Sound  < %d >", sound_vol);
+    snprintf(items[5], sizeof items[5], "Fullscreen  %s", fullscreen ? "on" : "off");
+    snprintf(items[6], sizeof items[6], "Quit");
+    draw_items((const char (*)[48])items, MENU_ITEMS, 362, 36);
     char info[128];
     snprintf(info, sizeof info, "controllers: %d    crystals collected: %d", input_pad_count(), total_gems);
-    gfx_center(630, info, DIM, 1);
-    gfx_center(665, "P1: A/D, SPACE jump, L-SHIFT dash, R restart    P2: arrows, R-CTRL dash", DIM, 1);
-    gfx_center(690, "Controller: stick move, A jump, X dash, Y restart, START pause", DIM, 1);
+    gfx_center(625, info, DIM, 1);
+    gfx_center(660, "P1: A/D, SPACE jump, L-SHIFT dash, R restart    P2: arrows, R-CTRL dash", DIM, 1);
+    gfx_center(685, "Controller: stick move, A jump, X dash, Y restart, START pause", DIM, 1);
+}
+
+static bool adjust(const Menu *m, int *value)
+{
+    int d = m->right - m->left;
+    if (!d) return false;
+    *value = SDL_clamp(*value + d, 0, 10);
+    audio_volume(music_vol, sound_vol);
+    audio_sfx(SFX_MOVE, 0);
+    save_store();
+    return true;
 }
 
 static void update_menu(const Menu *m)
 {
     if (m->up) menu_sel = (menu_sel + MENU_ITEMS - 1) % MENU_ITEMS;
     if (m->down) menu_sel = (menu_sel + 1) % MENU_ITEMS;
-    if (menu_sel == 2) {
-        if (m->left) n_players = n_players > 1 ? n_players - 1 : MAX_PLAYERS;
-        if (m->right || m->ok) n_players = n_players % MAX_PLAYERS + 1;
-        if (m->left || m->right || m->ok) save_store();
+    if (m->up || m->down) audio_sfx(SFX_MOVE, 0);
+    if (menu_sel == 2 && (m->left || m->right || m->ok)) {
+        n_players = m->left ? (n_players > 1 ? n_players - 1 : MAX_PLAYERS) : n_players % MAX_PLAYERS + 1;
+        audio_sfx(SFX_MOVE, 0);
+        save_store();
         return;
     }
+    if (menu_sel == 3) adjust(m, &music_vol);
+    if (menu_sel == 4) adjust(m, &sound_vol);
     if (!m->ok) return;
+    if (menu_sel < 2) audio_sfx(SFX_SELECT, 0);
     if (menu_sel == 0) start_game(1);
     if (menu_sel == 1) start_game(best_depth);
-    if (menu_sel == 3) {
+    if (menu_sel == 5) {
         fullscreen = !fullscreen;
-        SDL_SetWindowFullscreen(SDL_RenderGetWindow(ren), fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        apply_fullscreen();
+        save_store();
     }
-    if (menu_sel == 4) running = false;
+    if (menu_sel == 6) running = false;
+}
+
+#define PAUSE_ITEMS 4
+static void draw_pause(void)
+{
+    char items[PAUSE_ITEMS][48];
+    snprintf(items[0], sizeof items[0], "Resume");
+    snprintf(items[1], sizeof items[1], "Music  < %d >", music_vol);
+    snprintf(items[2], sizeof items[2], "Sound  < %d >", sound_vol);
+    snprintf(items[3], sizeof items[3], "Main Menu");
+    gfx_rect(0, 0, SCREEN_W, SCREEN_H, (SDL_Color){ 0, 0, 0, 190 });
+    gfx_center(220, "PAUSED", ICE, 3);
+    draw_items((const char (*)[48])items, PAUSE_ITEMS, 330, 48);
+}
+
+static void update_pause(const Menu *m)
+{
+    if (m->up) menu_sel = (menu_sel + PAUSE_ITEMS - 1) % PAUSE_ITEMS;
+    if (m->down) menu_sel = (menu_sel + 1) % PAUSE_ITEMS;
+    if (m->up || m->down) audio_sfx(SFX_MOVE, 0);
+    if (menu_sel == 1) adjust(m, &music_vol);
+    if (menu_sel == 2) adjust(m, &sound_vol);
+    if (m->back || (m->ok && menu_sel == 0)) state = ST_PLAY;
+    else if (m->ok && menu_sel == 3 && trans < 0) { save_store(); menu_sel = 0; go(ST_MENU); }
+}
+
+static void draw_summary(void)
+{
+    static const char *names[] = { "Player 1", "Player 2", "Player 3", "Player 4" };
+    char line[96];
+    draw_snow();
+    gfx_glow(SCREEN_W / 2, 200, 450, theme_of(depth)->crystal, 0.16f);
+    snprintf(line, sizeof line, "DEPTH %d CLEARED", depth);
+    gfx_center(110, line, WHITE, 3);
+    gfx_center(185, theme_of(depth)->name, theme_of(depth)->edge, 2);
+    float count = fminf(1, state_t / 1.5f);                 /* count up */
+    snprintf(line, sizeof line, "crystals  %d / %d", (int)(floor_gems * count + 0.5f), world.n_crystals);
+    gfx_center(270, line, ICE, 2);
+    snprintf(line, sizeof line, "time  %d:%02d", (int)floor_time / 60, (int)floor_time % 60);
+    gfx_center(315, line, DIM, 2);
+    if (floor_gems == world.n_crystals)
+        gfx_center(370, "* * *  EVERY CRYSTAL FOUND  * * *", gfx_shade(GOLD, 0.7f + 0.3f * sinf(clock_s * 5)), 2);
+    if (n_players > 1) {
+        int best = 0;
+        for (int i = 0; i < n_players; i++)
+            if (pl[i].floor_gems > best) best = pl[i].floor_gems;
+        for (int i = 0; i < n_players; i++) {
+            snprintf(line, sizeof line, "%s   %2d crystals %s", names[i], pl[i].floor_gems,
+                     pl[i].floor_gems == best && best ? " <- best finder" : "");
+            gfx_center(430 + i * 30, line, pl[i].floor_gems == best ? GOLD : DIM, 1);
+        }
+    }
+    if (state_t > 1.5f) gfx_center(600, "press jump to go deeper", gfx_shade(WHITE, 0.6f + 0.4f * sinf(clock_s * 3)), 1);
 }
 
 static void draw_transition(void)
@@ -442,7 +304,12 @@ static void frame(const Menu *m, float dt)
         float before = trans;
         trans += dt;
         if (before < FADE / 2 && trans >= FADE / 2) {     /* screen covered */
-            if (pending_start) { load_floor(pending_depth); pending_start = false; }
+            if (next_state == ST_PLAY) {
+                game_load_floor(pending_depth);
+                if (depth > best_depth) best_depth = depth;
+                save_store();
+            }
+            if (next_state == ST_MENU) audio_track(0);
             state = next_state;
             state_t = 0;
         }
@@ -451,22 +318,31 @@ static void frame(const Menu *m, float dt)
 
     switch (state) {
     case ST_LOGO:
-        if (m->any || state_t > 3.8f) { state = ST_CREDITS; state_t = 0; }
+        if ((m->any && state_t > 0.3f) || state_t > LOGO_TIME) { state = ST_CREDITS; state_t = 0; }
         break;
     case ST_CREDITS:
-        if (m->any || state_t > 3.3f) go(ST_MENU);
+        if ((m->any && state_t > 0.3f) || state_t > CREDITS_TIME) go(ST_MENU);
         break;
     case ST_MENU:
         if (trans < 0) update_menu(m);
         break;
     case ST_PLAY:
         if (m->pause && trans < 0) { state = ST_PAUSE; menu_sel = 0; }
-        else update_play(dt);
+        else if (trans < 0 && game_update(dt)) {
+            total_gems += floor_gems;
+            audio_sfx(SFX_DESCEND, 0);
+            go(ST_SUMMARY);
+        }
         break;
     case ST_PAUSE:
-        if (m->up || m->down) menu_sel = !menu_sel;
-        if (m->back || (m->ok && menu_sel == 0)) state = ST_PLAY;
-        else if (m->ok && trans < 0) { save_store(); menu_sel = 0; go(ST_MENU); }
+        update_pause(m);
+        break;
+    case ST_SUMMARY:
+        if (trans < 0 && state_t > 1.5f && (m->ok || state_t > 15)) {
+            pending_depth = depth + 1;
+            audio_sfx(SFX_SELECT, 0);
+            go(ST_PLAY);
+        }
         break;
     }
 
@@ -475,55 +351,59 @@ static void frame(const Menu *m, float dt)
     if (state == ST_LOGO) draw_logo();
     else if (state == ST_CREDITS) draw_credits();
     else if (state == ST_MENU) draw_menu();
+    else if (state == ST_SUMMARY) draw_summary();
     else {
         draw_play();
-        if (state == ST_PAUSE) {
-            gfx_rect(0, 0, SCREEN_W, SCREEN_H, (SDL_Color){ 0, 0, 0, 190 });
-            gfx_center(250, "PAUSED", ICE, 3);
-            gfx_center(360, menu_sel == 0 ? "> Resume <" : "Resume", menu_sel == 0 ? WHITE : DIM, 2);
-            gfx_center(410, menu_sel == 1 ? "> Main Menu <" : "Main Menu", menu_sel == 1 ? WHITE : DIM, 2);
-        }
+        if (state == ST_PAUSE) draw_pause();
     }
     draw_transition();
 }
 
-/* generate many floors and check they can be finished */
+/* generate many floors and check they are worth playing */
 static int selftest(void)
 {
     int bad = 0;
-    for (int d = 1; d <= 12; d++)
-        for (unsigned s = 1; s <= 4; s++) {
-            world_generate(&world, d, s * 7919u + (unsigned)d);
-            int want = 12 + d * 2;
-            if (world.n_crystals * 10 < (want > 40 ? 40 : want) * 8 || (world.gx == world.sx && world.gy == world.sy)) {
-                printf("depth %d seed %u: %d/%d crystals\n", d, s, world.n_crystals, want);
-                bad++;
-            }
+    for (int d = 1; d <= 9; d++)
+        for (unsigned seed = 1; seed <= 3; seed++) {
+            world_generate(&world, d, seed * 7919u + (unsigned)d);
+            int want = 16 + d * 2, far = 0;
+            float gate = hypotf((float)(world.gx - world.sx), (float)(world.gy - world.sy));
+            for (int k = 0; k < world.n_crystals; k++)
+                far += abs(world.c[k].x - world.sx) + abs(world.c[k].y - world.sy) > 25;
+            bool fail = world.n_crystals * 10 < want * 8 || gate < world.w * 0.35f || far * 3 < world.n_crystals;
+            printf("depth %d seed %u  %3dx%-2d crystals %2d/%-2d (%2d far)  gate %.0f tiles%s\n",
+                   d, seed, world.w, world.h, world.n_crystals, want, far, gate, fail ? "  <-- FAIL" : "");
+            bad += fail;
         }
-    printf("selftest: %d of 48 floors failed\n", bad);
+    printf("selftest: %d of 27 floors failed\n", bad);
     return bad != 0;
 }
 
 /* render fixed scenes to BMP files (used for testing without a display) */
 static int screenshots(const char *dir)
 {
-    static const struct { State s; float t; int players, gems; const char *name; } shot[] = {
-        { ST_LOGO, 2.4f, 2, 0, "logo" }, { ST_MENU, 1, 2, 0, "menu" },
-        { ST_PLAY, 5, 2, 0, "start" }, { ST_PLAY, 5, 4, 8, "four" } };
+    static const struct { State s; float t; int players, gems, floor; const char *name; } shot[] = {
+        { ST_LOGO, 4, 2, 0, 1, "logo" }, { ST_MENU, 1, 2, 0, 1, "menu" },
+        { ST_PLAY, 5, 1, 0, 1, "start" }, { ST_PLAY, 5, 2, 14, 2, "two" },
+        { ST_PLAY, 5, 4, 10, 4, "four" }, { ST_SUMMARY, 3, 4, 10, 3, "summary" } };
     Menu none = { 0 };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         n_players = shot[i].players;
-        load_floor(1);
+        game_load_floor(shot[i].floor);
         banner_t = 0;
         state = shot[i].s;
         state_t = shot[i].t;
         trans = -1;
         for (int p = 0; p < n_players; p++) {
             pl[p].gems = shot[i].gems;
-            pl[p].light = 3.5f + shot[i].gems;
+            pl[p].light = 3.5f + shot[i].gems * 0.7f;
         }
         floor_gems = shot[i].gems;
-        ambient = 0.55f * floor_gems / world.n_crystals;
+        ambient = 0.5f * floor_gems / world.n_crystals;
+        if (shot[i].gems && n_falls) {          /* look at a waterfall */
+            pl[0].body.x = pl[0].camx = falls[0].x + 3.5f;
+            pl[0].body.y = pl[0].camy = falls[0].bottom + 0.5f;
+        }
         frame(&none, 0.001f);
         SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
         char path[512];
@@ -532,14 +412,16 @@ static int screenshots(const char *dir)
             SDL_SaveBMP(s, path)) return 1;
         SDL_FreeSurface(s);
     }
+    game_shutdown();
     return 0;
 }
 
 int main(int argc, char **argv)
 {
+    bool windowed = false;
     if (argc > 1 && !strcmp(argv[1], "--selftest")) return selftest();
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("usage: snowfox-glimmer [--fullscreen | --selftest | --help]");
+        puts("usage: snowfox-glimmer [--windowed | --fullscreen | --selftest | --help]");
         return 0;
     }
     if (!gfx_init()) return 1;
@@ -549,10 +431,11 @@ int main(int argc, char **argv)
         return rc;
     }
     save_load();
-    if (argc > 1 && !strcmp(argv[1], "--fullscreen")) {
-        fullscreen = true;
-        SDL_SetWindowFullscreen(SDL_RenderGetWindow(ren), SDL_WINDOW_FULLSCREEN_DESKTOP);
-    }
+    if (argc > 1 && !strcmp(argv[1], "--windowed")) windowed = true;
+    if (argc > 1 && !strcmp(argv[1], "--fullscreen")) fullscreen = 1;
+    if (!windowed) apply_fullscreen();
+    audio_init();
+    audio_volume(music_vol, sound_vol);
     Uint64 last = SDL_GetPerformanceCounter();
     while (running) {
         Uint64 now = SDL_GetPerformanceCounter();
@@ -567,6 +450,8 @@ int main(int argc, char **argv)
         if (dt < 0.004f) SDL_Delay(4);
     }
     save_store();
+    game_shutdown();
+    audio_quit();
     input_close();
     gfx_quit();
     return 0;

@@ -12,5 +12,6 @@ typedef struct { bool up, down, left, right, ok, back, pause, any, quit; } Menu;
 void input_poll(Menu *m);
 void input_player(int player, int n_players, Cmd *out, bool *recall);
 int input_pad_count(void);
+void input_rumble(int player, float strength, int ms);
 void input_close(void);
 #endif

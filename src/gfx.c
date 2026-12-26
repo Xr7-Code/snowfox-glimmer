@@ -6,7 +6,7 @@
 
 SDL_Renderer *ren;
 static SDL_Window *win;
-static SDL_Texture *glyph[95];
+static SDL_Texture *glyph[95], *glow;
 
 static TTF_Font *open_font(void)
 {
@@ -63,23 +63,51 @@ bool gfx_init(void)
         }
     }
     TTF_CloseFont(font);
+
+    static Uint32 px[64 * 64];                  /* radial gradient */
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            float dx = (x - 31.5f) / 31.5f, dy = (y - 31.5f) / 31.5f;
+            float k = 1 - SDL_sqrtf(dx * dx + dy * dy);
+            px[y * 64 + x] = k > 0 ? ((Uint32)(255 * k * k) << 24) | 0xffffffu : 0;
+        }
+    glow = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, 64, 64);
+    if (glow) {
+        SDL_UpdateTexture(glow, NULL, px, 64 * 4);
+        SDL_SetTextureBlendMode(glow, SDL_BLENDMODE_ADD);
+    }
     return true;
 }
 
 void gfx_quit(void)
 {
     for (int i = 0; i < 95; i++) SDL_DestroyTexture(glyph[i]);
+    SDL_DestroyTexture(glow);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     TTF_Quit();
     SDL_Quit();
 }
 
+void gfx_glow(int cx, int cy, int radius, SDL_Color c, float strength)
+{
+    if (!glow || strength <= 0) return;
+    SDL_Rect dst = { cx - radius, cy - radius, radius * 2, radius * 2 };
+    SDL_SetTextureColorMod(glow, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(glow, (Uint8)(255 * SDL_min(strength, 1.0f)));
+    SDL_RenderCopy(ren, glow, NULL, &dst);
+}
+
 void gfx_char(int px, int py, char ch, SDL_Color c, int scale)
+{
+    gfx_glyph(px, py, CW * scale, CH * scale, ch, c);
+}
+
+void gfx_glyph(int px, int py, int w, int h, char ch, SDL_Color c)
 {
     int i = (unsigned char)ch - 32;
     if (i <= 0 || i >= 95 || !glyph[i] || c.a == 0) return;
-    SDL_Rect dst = { px, py, CW * scale, CH * scale };
+    SDL_Rect dst = { px, py, w, h };
     SDL_SetTextureColorMod(glyph[i], c.r, c.g, c.b);
     SDL_SetTextureAlphaMod(glyph[i], c.a);
     SDL_RenderCopy(ren, glyph[i], NULL, &dst);
