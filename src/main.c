@@ -400,10 +400,6 @@ static int screenshots(const char *dir)
         }
         floor_gems = shot[i].gems;
         ambient = 0.5f * floor_gems / world.n_crystals;
-        if (shot[i].gems && n_falls) {          /* look at a waterfall */
-            pl[0].body.x = pl[0].camx = falls[0].x + 3.5f;
-            pl[0].body.y = pl[0].camy = falls[0].bottom + 0.5f;
-        }
         frame(&none, 0.001f);
         SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ARGB8888);
         char path[512];

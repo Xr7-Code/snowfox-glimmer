@@ -7,7 +7,6 @@
 #include "world.h"
 
 #define MAX_SHADES 8
-#define MAX_FALLS 10
 
 typedef struct {
     Body body;
@@ -18,13 +17,11 @@ typedef struct {
 } Player;
 
 typedef struct { float x, y, sleep, phase; bool alive; } Shade;
-typedef struct { int x, top, bottom; } Fall;
 
 extern World world;
 extern Player pl[MAX_PLAYERS];
 extern Shade shades[MAX_SHADES];
-extern Fall falls[MAX_FALLS];
-extern int n_players, depth, n_shades, n_falls, floor_gems;
+extern int n_players, depth, n_shades, floor_gems;
 extern float clock_s, banner_t, floor_time, ambient;
 
 const Theme *theme_of(int d);

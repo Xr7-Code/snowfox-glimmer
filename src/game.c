@@ -10,8 +10,7 @@
 World world;
 Player pl[MAX_PLAYERS];
 Shade shades[MAX_SHADES];
-Fall falls[MAX_FALLS];
-int n_players = 2, depth = 1, n_shades, n_falls, floor_gems;
+int n_players = 2, depth = 1, n_shades, floor_gems;
 float clock_s, banner_t, floor_time, ambient;
 
 /* the next floor is built in the background, so descending does not stutter */
@@ -42,27 +41,6 @@ static void spawn_player(int i)          /* side by side on the start floor */
     body_spawn(&pl[i].body, world.sx + 0.5f + (i - (n_players - 1) / 2.0f) * 1.4f, world.sy + 0.5f);
 }
 
-static bool open_air(int x, int y) { char t = world_tile(&world, x, y); return t == '.' || t == '~'; }
-
-static void place_waterfalls(void)
-{
-    n_falls = 0;
-    for (int tries = 0; tries < 3000 && n_falls < MAX_FALLS; tries++) {
-        int x = 2 + rand() % (world.w - 4), y = 1 + rand() % (world.h - 3);
-        if (world_tile(&world, x, y - 1) != '#' || !open_air(x, y)) continue;
-        int b = y;
-        while (open_air(x, b + 1)) b++;
-        if (b - y < 4 || world_tile(&world, x, b + 1) != '#') continue;
-        bool near = abs(x - world.sx) < 6 && abs(y - world.sy) < 8;
-        for (int i = 0; i < n_falls; i++)
-            if (abs(falls[i].x - x) < 8 && abs(falls[i].top - y) < 6) near = true;
-        if (near) continue;
-        falls[n_falls++] = (Fall){ x, y, b };
-        for (int i = x - 2; i <= x + 2; i++)        /* a puddle at the foot */
-            if (world.t[b][i] == '.' && world_tile(&world, i, b + 1) == '#') world.t[b][i] = '~';
-    }
-}
-
 void game_load_floor(int d)
 {
     depth = d;
@@ -76,7 +54,6 @@ void game_load_floor(int d)
     worker = SDL_CreateThread(build_next, "level", NULL);
     if (!worker) next_depth = 0;
 
-    place_waterfalls();
     fx_clear();
     floor_gems = 0;
     floor_time = 0;
@@ -262,14 +239,10 @@ bool game_update(float dt)
         }
     }
 
-    /* gate sparks and water spray */
+    /* gate sparks */
     if (floor_gems >= world.need && rand() % 5 == 0)
         fx_spawn(world.gx + (rand() % 100) / 100.0f, world.gy + 1.0f, 0, -2, -1, 1.2f, '*',
                  (SDL_Color){ 255, 215, 120, 255 });
-    for (int i = 0; i < n_falls; i++)
-        if (rand() % 6 == 0)
-            fx_spawn(falls[i].x + 0.5f, falls[i].bottom + 0.7f, (rand() % 50 - 25) / 10.0f,
-                     -1.5f - rand() % 25 / 10.0f, 14, 0.45f, '.', theme_of(depth)->water);
     fx_update(dt);
     banner_t -= dt;
     floor_time += dt;

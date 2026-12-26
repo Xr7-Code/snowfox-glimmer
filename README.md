@@ -6,7 +6,7 @@ collect widens your light and makes the world a little brighter.
 - 1 to 4 players, local split screen
 - Controller support (with rumble) and keyboard
 - Its own calm, mysterious soundtrack and sound effects
-- Eight biomes with waterfalls, pools and weather
+- Eight biomes with water pools and weather
 - Endless floors, built from hand-made room pieces
 - Written in C with SDL2
 

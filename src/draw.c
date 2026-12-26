@@ -132,26 +132,6 @@ static void draw_tiles(const Theme *t, float ox, float oy, float vw, float vh, i
         }
 }
 
-static void draw_falls(const Theme *t, float ox, float oy, int ts)
-{
-    for (int i = 0; i < n_falls; i++)
-        for (int y = falls[i].top; y <= falls[i].bottom; y++) {
-            float l = fmaxf(0.12f, light_at(falls[i].x + 0.5f, y + 0.5f));
-            int px = (int)((falls[i].x - ox) * ts), py = (int)((y - oy) * ts);
-            SDL_Color w = gfx_shade(t->water, l);
-            w.a = 60;
-            gfx_rect(px + ts / 6, py, ts * 2 / 3, ts, w);
-            w.a = 255;
-            for (int col = 0; col < 2; col++)
-                for (int k = 0; k < 2; k++) {
-                    float f = fmodf(clock_s * (5 + col) + k * 0.5f + col * 0.27f, 1.0f);
-                    gfx_glyph(px + ts / 8 + col * ts * 3 / 8, py + (int)(f * ts) - ts / 2, ts / 2, ts,
-                              "|:'|"[hash(i + col, k) % 4], mix(w, WHITE, k * 0.3f * l));
-                }
-            if (y == falls[i].bottom) gfx_glow(px + ts / 2, py + ts, ts * 2, t->water, 0.25f);
-        }
-}
-
 static void draw_objects(const Theme *t, float ox, float oy, int ts)
 {
     for (int k = 0; k < world.n_crystals; k++) {
@@ -248,7 +228,6 @@ static void draw_view(int idx, SDL_Rect v)
     }
 
     draw_tiles(t, ox, oy, vw, vh, ts);
-    draw_falls(t, ox, oy, ts);
     draw_objects(t, ox, oy, ts);
     draw_foxes(idx, ox, oy, ts);
     fx_draw(ox, oy, ts);
