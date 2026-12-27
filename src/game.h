@@ -13,7 +13,6 @@ typedef struct {
     int gems, floor_gems;
     float light, flash, dim, camx, camy, shake, trail;
     bool jumped, dashed;        /* input latched until the next physics step */
-    bool wet;
 } Player;
 
 typedef struct { float x, y, sleep, phase; bool alive; } Shade;

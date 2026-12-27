@@ -2,7 +2,7 @@
 #define AUDIO_H
 
 typedef enum { SFX_MOVE, SFX_SELECT, SFX_JUMP, SFX_AIRJUMP, SFX_LAND, SFX_DASH,
-               SFX_CRYSTAL, SFX_STAR, SFX_GATE, SFX_DESCEND, SFX_SPLASH,
+               SFX_CRYSTAL, SFX_STAR, SFX_GATE, SFX_DESCEND,
                SFX_BOUNCE, SFX_HURT, SFX_SHADE } Sfx;
 
 void audio_init(void);

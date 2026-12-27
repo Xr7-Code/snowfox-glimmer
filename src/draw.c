@@ -68,7 +68,6 @@ static void weather(const Theme *t, SDL_Rect v, float ox, float oy, int ts)
         case AIR_SPORES: y += sinf(s * 0.7f + i) * 30 - s * 6; x += cosf(s * 0.5f + i) * 40; ch = i % 4 ? '.' : 'o'; break;
         case AIR_EMBERS: y -= s * 45; x += sinf(s * 2 + i) * 12; ch = i % 5 ? '.' : '\''; c = WARM; break;
         case AIR_MOTES:  y += sinf(s + i) * 18; x += s * 10; ch = i % 7 ? '.' : '+'; c = t->crystal; break;
-        case AIR_DRIPS:  y += s * 130; ch = i % 3 ? '.' : ':'; c = t->water; break;
         }
         float sx = fmodf(x - ox * ts * depth_k, (float)v.w), sy = fmodf(y - oy * ts * depth_k, (float)v.h);
         if (sx < 0) sx += v.w;
@@ -111,14 +110,6 @@ static void draw_tiles(const Theme *t, float ox, float oy, float vw, float vh, i
                 gfx_glow(px + ts / 2, py + ts / 2, ts, m, l * 0.35f);
                 pair(px, py - ts / 6, ts, "/\\", gfx_shade(m, l));
                 pair(px, py + ts / 3, ts, "][", gfx_shade(WHITE, l * 0.8f));
-            } else if (c == '~') {
-                float wave = sinf(clock_s * 2.4f + x * 0.8f);
-                SDL_Color w = gfx_shade(t->water, fminf(1, l + 0.15f));
-                w.a = 110;
-                gfx_rect(px, py + ts / 2 + (int)(wave * 2), ts, ts / 2 - (int)(wave * 2), w);
-                w.a = 255;
-                const char *s = ((int)(clock_s * 3 + x) % 3 == 0) ? "~-" : ((int)(clock_s * 3 + x) % 3 == 1) ? "-~" : "~~";
-                pair(px, py + ts / 4 + (int)(wave * 2), ts, s, mix(w, WHITE, 0.25f * fmaxf(0, wave)));
             } else if (world_tile(&world, x, y + 1) == '#' && h % 4 == 0) {
                 char deco = t->floor_deco[(h >> 8) % strlen(t->floor_deco)];
                 gfx_glyph(px + (int)((h >> 4) % (ts / 2)) + (int)(sinf(clock_s + x) * 1.5f), py,

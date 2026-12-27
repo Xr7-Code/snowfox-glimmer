@@ -122,14 +122,6 @@ static void body_effects(int i)
     }
     b->events = 0;
 
-    bool wet = world_tile(&world, (int)b->x, (int)(b->y + 0.3f)) == '~';
-    if (wet && (!p->wet || (fabsf(b->vx) > 1 && rand() % 14 == 0))) {
-        if (!p->wet) audio_sfx(SFX_SPLASH, 0);
-        for (int k = 0; k < (p->wet ? 2 : 10); k++)
-            fx_spawn(b->x, b->y + 0.3f, (rand() % 60 - 30) / 10.0f, -2 - rand() % 40 / 10.0f,
-                     18, 0.5f, k % 2 ? '\'' : '.', theme_of(depth)->water);
-    }
-    p->wet = wet;
 }
 
 static void update_shades(float dt)

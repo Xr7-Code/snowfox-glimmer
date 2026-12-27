@@ -345,15 +345,4 @@ void world_generate(World *w, int depth, unsigned seed)
             abs(w->c[star].x - w->sx) + 2 * abs(w->c[star].y - w->sy)) star = k;
     if (w->n_crystals) w->c[star].star = true;
 
-    /* shallow water pools on long stretches of floor (no effect on movement) */
-    for (int y = 1; y < w->h - 1; y++)
-        for (int x = 1, run = 0; x < w->w - 1; x++) {
-            run = floor_at(w, x, y) ? run + 1 : 0;
-            if (run < 5 || rnd(3)) continue;
-            bool busy = abs(y - w->sy) < 3 && abs(x - w->sx) < 8;
-            for (int i = x - run + 1; i <= x; i++)
-                if (i == w->gx && y == w->gy) busy = true;
-            for (int i = x - run + 1; !busy && i <= x; i++) w->t[y][i] = '~';
-            run = 0;
-        }
 }

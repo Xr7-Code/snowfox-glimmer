@@ -171,8 +171,6 @@ void audio_sfx(Sfx s, int n)
                       break;
     case SFX_DESCEND: play(W_SINE, 700, -420, 0.13f, 0.05f, 0.4f, 0.8f, 0, 0, 0);
                       play(W_NOISE, 0, 0, 0.03f, 0.4f, 0.1f, 0.8f, 0, 0, 0); break;
-    case SFX_SPLASH:  play(W_NOISE, 0, 0, 0.06f, 0.005f, 0.02f, 0.2f, 0, 0, 0);
-                      play(W_SINE, 600, -2000, 0.06f, 0.005f, 0, 0.15f, 0, 0, 0); break;
     case SFX_BOUNCE:  play(W_SINE, 180, 2200, 0.16f, 0.005f, 0.04f, 0.22f, 0, 0, 0); break;
     case SFX_HURT:    play(W_SINE, 330, -900, 0.16f, 0.005f, 0.05f, 0.25f, 0, 0, 0); break;
     case SFX_SHADE:   play(W_NOISE, 0, 0, 0.05f, 0.01f, 0.05f, 0.3f, 0, 0, 0);
